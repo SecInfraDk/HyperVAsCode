@@ -1,6 +1,6 @@
 <# 
 
-    Create Deployment server with.
+    Create Deployment server localy with.
     4 vCpu
     8Gb Ram
     100Gb Drive for OS and Scripts
@@ -9,6 +9,10 @@
     https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso
     
     Start the VM and initiate Windows Installation.
+
+
+    ToDo.
+    - Check that HyperV is enabled on the Local Machine.
 
 #>
 
@@ -191,15 +195,15 @@ $Switch = ((Get-VMSwitch)[0]).name
 
 # Create VM
 # ------------------------------------------------------------
-New-VM –Name $VMName -Generation 2 –MemoryStartupBytes 2Gb -NoVHD -Path "C:\VMData" -SwitchName $Switch | Out-Null
-Set-VMMemory –VMName $VMName -DynamicMemoryEnabled $true -MaximumBytes 8Gb -MinimumBytes 1Gb -StartupBytes 2Gb
-SET-VMProcessor –VMName $VMName –count 4 
+New-VM -Name $VMName -Generation 2 -MemoryStartupBytes 2Gb -NoVHD -Path "C:\VMData" -SwitchName $Switch | Out-Null
+Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $true -MaximumBytes 8Gb -MinimumBytes 1Gb -StartupBytes 2Gb
+SET-VMProcessor -VMName $VMName -count 4 -ExposeVirtualizationExtensions $true
 $VMPath = (Get-VM -Name $VMName).path
 $OSVHDxFile = "$VMPath\Virtual Hard Disks\$($VMName)_Disk_0.vhdx"
 
 New-Item -ItemType directory -Path "$VMPath\Virtual Hard Disks" | Out-Null
 Move-Item -Path $VHDXFile -Destination $OSVHDxFile
-Add-VMHardDiskDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 0 –Path $OSVHDxFile
+Add-VMHardDiskDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 0 ï¿½Path $OSVHDxFile
 
 Set-VM -Name $VMName -CheckpointType Disabled
 
