@@ -1,3 +1,4 @@
+#Requires -RunAsAdministrator
 <# 
 
     Create Deployment server localy with.
@@ -16,9 +17,36 @@
 
 #>
 
+# Verify Hyper-V is installed
+# ------------------------------------------------------------
+If ((Get-WindowsOptionalFeature -Online -FeatureName "Microsoft-Hyper-V-All").State -ne "Enabled") {
+    Throw "Please activate Hyper-V and rerun the script"
+}
+
+
+# Verify Default Switch is created
+# ------------------------------------------------------------
+$Switch = (Get-VMSwitch).name
+if ($Switch.count -gt 1) {
+    $Switch = $Switch | Out-GridView -Title "Select Switch to use" -OutputMode Single
+}
+
+
+# Verify Free Disk Space.
+# ------------------------------------------------------------
+$PhysicalDisk = Get-PhysicalDisk
+if ($PhysicalDisk.DeviceId.Count -gt 1) {
+    $PhysicalDisk = $PhysicalDisk | Select-Object DeviceId, FriendlyName, MediaType, Size | Out-GridView -Title "Select Disk to use" -OutputMode Single
+}
+$Drive = $PhysicalDisk | Get-Disk | Get-Partition | Get-Volume | Where {$_.DriveLetter -ne $Null}
+if ($Drive.SizeRemaining -lt 110Gb) {
+    Throw "Not enough free space on the selected drive to complete this operation"
+}
+
+
 # Change Execution Policy
 # ------------------------------------------------------------
-Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force
+#Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force
 
 
 # Import required module.
@@ -50,17 +78,19 @@ If (-Not (Test-Path "$TempPath")) {
 
 # Download Windows Server EVAL Isos
 # ------------------------------------------------------------
-$Response = Invoke-WebRequest -Uri "https://www.microsoft.com/en-us/evalcenter/download-windows-server-$SelectedOS" -UseBasicParsing
-$DownloadUrl = ($response.Links | Where { $_.'aria-label' -like "*ISO*en-US*" }).href
+if (!(Test-Path -Path "$TempPath\$SelectedOS.iso")) {
+    $Response = Invoke-WebRequest -Uri "https://www.microsoft.com/en-us/evalcenter/download-windows-server-$SelectedOS" -UseBasicParsing
+    $DownloadUrl = ($response.Links | Where { $_.'aria-label' -like "*ISO*en-US*" }).href
 
-Invoke-WebRequest -Uri $DownloadUrl -OutFile "$TempPath\$SelectedOS.iso"
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile "$TempPath\$SelectedOS.iso"
+}
 
 
-# Create Server VIM
+# Mount Server ISO
 # ------------------------------------------------------------
 if (Test-Path "$TempPath\$SelectedOS.iso") {
-	Mount-DiskImage -ImagePath "$TempPath\$SelectedOS.iso"
-	$MountDrive = $((Get-DiskImage -ImagePath "$TempPath\$SelectedOS.iso" | get-volume).DriveLetter) + ":" | Out-Null
+	Mount-DiskImage -ImagePath "$TempPath\$SelectedOS.iso" | Out-Null
+	$MountDrive = $((Get-DiskImage -ImagePath "$TempPath\$SelectedOS.iso" | get-volume).DriveLetter) + ":"
 }
 
 
@@ -146,12 +176,13 @@ if (!(Test-Path $VHDXFile)) {
     Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraAsCode/refs/heads/main/BuildScripts/Applications/DeploymentServer/Prep-DeploymentServer.ps1" -ErrorAction Stop -UseBasicParsing `
     -OutFile "$VHDXVolume3\Scripts\Prep-DeploymentServer.ps1"
 
-    Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraAsCode/refs/heads/main/BuildScripts/Applications/DeploymentServer/DeploymentServerFiles.json" -ErrorAction Stop -UseBasicParsing `
-    -OutFile "$VHDXVolume3\Scripts\DeploymentServerFiles.json"
+    
     #>
 
-    $StartUpCommands = ""
-
+    $EncodedCommand = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("& `"C:\Scripts\Prep-DeploymentServer.ps1`""))
+    $StartUpCommands = @(
+        [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $EncodedCommand" }
+    )
 
     # Add Default Unattend
     # ------------------------------------------------------------
@@ -197,13 +228,13 @@ $Switch = ((Get-VMSwitch)[0]).name
 # ------------------------------------------------------------
 New-VM -Name $VMName -Generation 2 -MemoryStartupBytes 2Gb -NoVHD -Path "C:\VMData" -SwitchName $Switch | Out-Null
 Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $true -MaximumBytes 8Gb -MinimumBytes 1Gb -StartupBytes 2Gb
-SET-VMProcessor -VMName $VMName -count 4 -ExposeVirtualizationExtensions $true
+SET-VMProcessor -VMName $VMName -Count 4 ## -ExposeVirtualizationExtensions $true
 $VMPath = (Get-VM -Name $VMName).path
 $OSVHDxFile = "$VMPath\Virtual Hard Disks\$($VMName)_Disk_0.vhdx"
 
 New-Item -ItemType directory -Path "$VMPath\Virtual Hard Disks" | Out-Null
 Move-Item -Path $VHDXFile -Destination $OSVHDxFile
-Add-VMHardDiskDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 0 �Path $OSVHDxFile
+Add-VMHardDiskDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 0 -Path $OSVHDxFile
 
 Set-VM -Name $VMName -CheckpointType Disabled
 
