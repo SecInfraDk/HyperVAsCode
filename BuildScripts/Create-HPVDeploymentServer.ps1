@@ -252,5 +252,69 @@ Start-VM -Name $VMName
 
 # Get VM IP if needed for RDP
 # ------------------------------------------------------------
-Start-Sleep -Seconds 120
-(Get-VM -Name $VMName).NetworkAdapters.IPAddresses
+for ($i=0; $i -lt 10; $i++) {
+
+    $ipv4Address = (Get-VMNetworkAdapter -VMName $VMName).IPAddresses | Where-Object { $_ -match '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' }
+
+    if (-NOT ($ipv4Address)) {
+        Write-Host "." -NoNewline
+        Start-Sleep -Seconds 1
+    } else {
+        Break
+    }
+}
+
+
+# Convert Username and Password to Credential
+# ------------------------------------------------------------
+$securePassword = ConvertTo-SecureString -String $AdminPass -AsPlainText -Force
+$credential = [pscredential]::new("$VMName\Administrator", $securePassword)
+
+
+# Get RDP Cert From VM
+# ------------------------------------------------------------
+$sha256Hex = Invoke-Command -VMName $VMName -Credential $credential -ErrorAction Stop -ScriptBlock {
+    $listener = Get-CimInstance -Namespace 'root\cimv2\TerminalServices' -ClassName Win32_TSGeneralSetting -Filter "TerminalName = 'RDP-tcp'" -ErrorAction Stop
+
+    $certificate = Get-ChildItem -Path 'Cert:\LocalMachine\Remote Desktop', 'Cert:\LocalMachine\My' |
+        Where-Object { $_.Thumbprint -eq $listener.SSLCertificateSHA1Hash } |
+            Select-Object -First 1
+
+    if (-not $certificate) {
+        throw 'RDP-listenerens certifikat blev ikke fundet.'
+    }
+
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha256.ComputeHash($certificate.RawData))
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
+$certHash = [byte[]]@(
+    $sha256Hex -split '-' | ForEach-Object { [Convert]::ToByte($_, 16) }
+)
+
+$rdpKey = "HKCU:\Software\Microsoft\Terminal Server Client\Servers\$ipv4Address"
+
+if (-not (Test-Path -LiteralPath $rdpKey)) {
+    New-Item -Path $rdpKey -Force -ErrorAction Stop | Out-Null
+}
+
+# Save Cert Hash in Registry
+# ------------------------------------------------------------
+New-ItemProperty -LiteralPath $rdpKey -Name 'CertHash' -PropertyType Binary -Value $certHash -Force -ErrorAction Stop | Out-Null
+
+
+# Create Saved Credentials
+# ------------------------------------------------------------
+$target = "TERMSRV/$ipv4Address"
+& cmdkey.exe "/generic:$target" "/user:$VMName\Administrator" "/pass:$AdminPass"
+
+
+# Auto Connect
+# ------------------------------------------------------------
+& mstsc.exe "/v:$ipv4Address"
+
