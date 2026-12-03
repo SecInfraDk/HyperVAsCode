@@ -1,4 +1,3 @@
-#Requires -RunAsAdministrator
 <# 
 
     Create Deployment server localy with.
@@ -54,8 +53,12 @@ if ($Drive.SizeRemaining -lt 110Gb) {
 # TODO: RepoMigration
 # Replace the legacy URL with SecInfraDK/InfraModules.
 # Target file: Modules/New-Unattend/Public/New-Unattend.ps1
-$Script = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SysAdminDk/InfraAsCode/refs/heads/main/Modules/New-Unattend.ps1" -ErrorAction Stop -UseBasicParsing
+$Script = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraModules/refs/heads/main/Modules/New-Unattend/Public/New-Unattend.ps1" -ErrorAction Stop -UseBasicParsing
 $script.TrimStart([char]0xFEFF) | Invoke-Expression
+
+$Script = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraModules/refs/heads/main/Modules/New-ISOFile/Public/New-ISOFile.ps1" -ErrorAction Stop -UseBasicParsing
+$script.TrimStart([char]0xFEFF) | Invoke-Expression
+
 
 
 # Name of the "Master" VM
@@ -66,7 +69,7 @@ $SelectedOS = "2025"
 
 # Path to PVE scripts and Functions.
 # ------------------------------------------------------------
-$TempPath = "$($ENV:USERPROFILE)\Downloads\ISO"
+$TempPath = "C:\VMData\Temp"
 
 
 # Create Required folders
@@ -80,120 +83,46 @@ If (-Not (Test-Path "$TempPath")) {
 # ------------------------------------------------------------
 if (!(Test-Path -Path "$TempPath\$SelectedOS.iso")) {
     $Response = Invoke-WebRequest -Uri "https://www.microsoft.com/en-us/evalcenter/download-windows-server-$SelectedOS" -UseBasicParsing
-    $DownloadUrl = ($response.Links | Where { $_.'aria-label' -like "*ISO*en-US*" }).href
+#    $DownloadUrl = ($response.Links | Where { $_.'aria-label' -like "*ISO*en-US*" }).href
 
-    Invoke-WebRequest -Uri $DownloadUrl -OutFile "$TempPath\$SelectedOS.iso"
+    $DownloadUrl = $response.Links | Where { $_.outerHTML -like "*ISO*(en-US)*" }
+
+    if ($DownloadUrl.outerHTML -match '(?<name>Windows\s+Server\s+20\s*\d{2}(?:\s+Preview)?)\s+ISO\b') {
+        $IsoName = ($Matches['name'] -replace '(?<=\d)\s+(?=\d)', '') -replace '\s+', ' '
+    }
+
+    Invoke-WebRequest -Uri $DownloadUrl.href -OutFile "$TempPath\$IsoName.iso"
 }
 
 
-# Mount Server ISO
-# ------------------------------------------------------------
-if (Test-Path "$TempPath\$SelectedOS.iso") {
-	Mount-DiskImage -ImagePath "$TempPath\$SelectedOS.iso" | Out-Null
-	$MountDrive = $((Get-DiskImage -ImagePath "$TempPath\$SelectedOS.iso" | get-volume).DriveLetter) + ":"
-}
-
-
-# Get the Windows Image Index number
-# ------------------------------------------------------------
-$WinVersions = Get-WindowsImage -ImagePath "$MountDrive\Sources\install.wim"
-$Image = $WinVersions | Where { $_.ImageName -like "*Standard*Desktop*" }
-if (-Not ($Image.ImageIndex)) {
-    throw "Unable to select Image Index, please verify ISO"
-}
-
-
-# Create New VHDx
-# ------------------------------------------------------------
-$VHDFileName = $Image.ImageName -replace(" Evaluation \(Desktop Experience\)","")
-$VHDXFile = Join-Path -Path $TempPath -ChildPath $($VHDFileName + ".vhdx")
-
-if (!(Test-Path $VHDXFile)) {
-
-	New-VHD -Path $VHDXFile -Dynamic -SizeBytes 100Gb | Out-Null
-	Mount-DiskImage -ImagePath $VHDXFile | Out-Null
-
-	$VHDXDisk = Get-DiskImage -ImagePath $VHDXFile | Get-Disk
-	$VHDXDiskNumber = [string]$VHDXDisk.Number
-
-	# Create Partitions
-    # ------------------------------------------------------------
-	Initialize-Disk -Number $VHDXDiskNumber -PartitionStyle GPT -Verbose
-    Get-Partition -DiskNumber $VHDXDiskNumber | Remove-Partition -Confirm:$false
-
-    $VHDXDrive1 = New-Partition -DiskNumber $VHDXDiskNumber -GptType  "{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}" -AssignDriveLetter -Size 200Mb
-    $VHDXDrive1 | Format-Volume -FileSystem FAT32 -NewFileSystemLabel System -Confirm:$false | Out-null
-
-    $VHDXDrive2 = New-Partition -DiskNumber $VHDXDiskNumber -GptType "{e3c9e316-0b5c-4db8-817d-f92df00215ae}" -Size 16Mb
-
-    $VHDXDrive3 = New-Partition -DiskNumber $VHDXDiskNumber -UseMaximumSize -AssignDriveLetter
-    $VHDXDrive3 | Format-Volume -FileSystem NTFS -NewFileSystemLabel "Windows" -Confirm:$false | Out-null
-
-
-    $VHDXDrive1 = Get-Partition -DiskNumber $VHDXDiskNumber -PartitionNumber $VHDXDrive1.PartitionNumber
-    $VHDXVolume1 = [string]$VHDXDrive1.DriveLetter+":"
-
-    $VHDXDrive3 = Get-Partition -DiskNumber $VHDXDiskNumber -PartitionNumber $VHDXDrive3.PartitionNumber
-    $VHDXVolume3 = [string]$VHDXDrive3.DriveLetter+":"
-
-
-	# Extract Server image, and apply to VHDx
-    # ------------------------------------------------------------
-	Expand-WindowsImage -ImagePath "$MountDrive\Sources\install.wim" -Index $($Image.ImageIndex) -ApplyPath $VHDXVolume3\ -ErrorAction Stop | Out-Null
-
-
-    # Apply BootFiles
-    # ------------------------------------------------------------
-    $BCDBoot = "$VHDXVolume3\Windows\System32\bcdboot.exe"
-
-    & $BCDBoot "$VHDXVolume3\Windows" /s $VHDXVolume1 /f UEFI
-
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Image BCDBoot failed. Trying host BCDBoot..."
-
-        $BCDBoot = "$env:SystemRoot\System32\bcdboot.exe"
-
-        & $BCDBoot "$VHDXVolume3\Windows" /s $VHDXVolume1 /f UEFI
-    }
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "BCDBoot failed with exit code 0x$('{0:X8}' -f ($LASTEXITCODE -band 0xFFFFFFFFL))"
-    }
-
-    
-    # Add Required Startup Scripts
-    # ------------------------------------------------------------
-    if (!(Test-Path -Path "$VHDXVolume3\Scripts")) {
-        New-Item -Path "$VHDXVolume3\Scripts" -ItemType Directory | Out-Null
-    }
-
-
-    <#
     # TODO: RepoMigration
     # Replace the legacy URL with SecInfraDK/InfraModules.
     # Target file: Modules/New-Unattend/Public/New-Unattend.ps1
 
+    if (-NOT (Test-Path -Path "$TempPath\Unattend\Scripts" )) {
+        New-Item -Path "$TempPath\Unattend\Scripts" -Itemtype Directory | Out-Null
+    }
     Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraAsCode/refs/heads/main/BuildScripts/Applications/DeploymentServer/Prep-DeploymentServer.ps1" -ErrorAction Stop -UseBasicParsing `
-    -OutFile "$VHDXVolume3\Scripts\Prep-DeploymentServer.ps1"
+    -OutFile "$TempPath\Unattend\Scripts\Prep-DeploymentServer.ps1"
 
-    
-    #>
+    $EncodedCommandCopy = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("mkdir -Path `"`$(`$ENV:SystemDrive)\Scripts`"; Get-Volume | Where {`$_.DriveType -eq `"CD-Rom`"} | % { if (Test-Path -Path `"`$(`$_.DriveLetter):\Scripts`") { GCI -Path `"`$(`$_.DriveLetter):\Scripts`" | % { Copy -Path `$(`$_.FullName) -Destination `"`$(`$ENV:SystemDrive)\Scripts`" -Force }}}; GCI -Path `"`$(`$ENV:SystemDrive)\Scripts`" -Recurse | % {`$_.IsReadOnly = `$false}"))
+    $EncodedCommandRunOnce = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("& `"C:\Scripts\Prep-DeploymentServer.ps1`""))
 
-    $EncodedCommand = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("& `"C:\Scripts\Prep-DeploymentServer.ps1`""))
     $StartUpCommands = @(
-        [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $EncodedCommand" }
+        [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $EncodedCommandCopy" }
+        [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $EncodedCommandRunOnce" }
     )
 
     # Add Default Unattend
     # ------------------------------------------------------------
-    if (!(Test-Path -Path "$VHDXVolume3\Windows\Panther")) {
-        New-Item -Path "$VHDXVolume3\Windows\Panther" -ItemType Directory | Out-Null
+    if (!(Test-Path -Path "$TempPath\Unattend")) {
+        New-Item -Path "$TempPath\Unattend" -ItemType Directory | Out-Null
     }
 
-    New-Unattend -ComputerName $VMName -FirstLogonCommands $StartUpCommands | Out-File -FilePath "$VHDXVolume3\Windows\Panther\unattend.xml" -Encoding utf8
-    [XML]$Unattended = Get-Content -Path "$VHDXVolume3\Windows\Panther\unattend.xml"
+    New-Unattend -ComputerName $VMName -FirstLogonCommands $StartUpCommands | Out-File -FilePath "$TempPath\Unattend\AutoUnattend.xml" -Encoding utf8
+    [XML]$XMLData = Get-Content -Path "$TempPath\Unattend\AutoUnattend.xml"
 
-    $AdminPass = (($Unattended.unattend.settings| ? {$_.pass -eq "oobeSystem"}).component | Where {$_.Name -like "*Setup"}).UserAccounts.AdministratorPassword.value
+    $AdminPass = (($XMLData.unattend.settings| ? {$_.pass -eq "oobeSystem"}).component | Where {$_.Name -like "*Setup"}).UserAccounts.AdministratorPassword.value
 
     Write-Output "-----------------------------------------------------------------"
     Write-Output ""
@@ -204,24 +133,154 @@ if (!(Test-Path $VHDXFile)) {
     Write-Output ""
     Write-Output "-----------------------------------------------------------------"
 
-    # Dismount
-    # ------------------------------------------------------------
-	Dismount-DiskImage -ImagePath $VHDXFile | Out-Null
 
-} else {
 
-    throw "VHDX already exists: $VHDXFile. Please cleanup before running again."
+#region XML Unattend modifications
 
+# Define Namespaces
+# ------------------------------------------------------------
+$NS  = $XMLData.DocumentElement.NamespaceURI
+$WCMNS = "http://schemas.microsoft.com/WMIConfig/2002/State"
+
+
+# Helper Functions.
+# ------------------------------------------------------------
+function New-XmlEl {
+    param($Name, $Value = $null)
+    $EL = $XMLData.CreateElement($Name, $NS)
+    if ($Value) { [void]($EL.InnerText = $Value) }
+    return $EL
 }
 
-# Dismount ISO
-# ------------------------------------------------------------
-Dismount-DiskImage -ImagePath "$TempPath\$SelectedOS.iso" | Out-Null
+function New-XmlElWcm {
+    param($Name)
+    $EL = $XMLData.CreateElement($Name, $NS)
+    [void]($EL.SetAttribute("action", $WCMNS, "add"))
+    return $EL
+}
+
+function New-XmlElWcm2 {
+    param($Name, $KeyValue)
+    $EL = $XMLData.CreateElement($Name, $NS)
+    [void]($EL.SetAttribute("action", $WCMNS, "add"))
+    [void]($EL.SetAttribute("keyValue", $WCMNS, $KeyValue))
+    return $EL
+}
 
 
-# Get Default Switch
+# Get the Microsoft-Windows-Setup component in windowsPE pass
+# - DiskConfiguration and ImageInstall
 # ------------------------------------------------------------
-$Switch = ((Get-VMSwitch)[0]).name
+$Component = ($XMLData.unattend.settings | Where { $_.pass -eq "windowsPE" }).component | Where { $_.name -eq "Microsoft-Windows-Setup" }
+
+
+# DiskConfiguration
+# ------------------------------------------------------------
+$DiskConfig = New-XmlEl "DiskConfiguration"
+
+$Disk = New-XmlElWcm "Disk"
+$Disk.AppendChild((New-XmlEl "DiskID" "0")) | Out-Null
+$Disk.AppendChild((New-XmlEl "WillWipeDisk" "true")) | Out-Null
+
+# CreatePartitions
+# ------------------------------------------------------------
+$CreateParts = New-XmlEl "CreatePartitions"
+
+$CP1 = New-XmlElWcm "CreatePartition"
+$CP1.AppendChild((New-XmlEl "Order" "1")) | Out-Null
+$CP1.AppendChild((New-XmlEl "Type" "EFI")) | Out-Null
+$CP1.AppendChild((New-XmlEl "Size" "100")) | Out-Null
+
+$CP2 = New-XmlElWcm "CreatePartition"
+$CP2.AppendChild((New-XmlEl "Order" "2")) | Out-Null
+$CP2.AppendChild((New-XmlEl "Type" "MSR")) | Out-Null
+$CP2.AppendChild((New-XmlEl "Size" "128")) | Out-Null
+
+$CP3 = New-XmlElWcm "CreatePartition"
+$CP3.AppendChild((New-XmlEl "Order" "3")) | Out-Null
+$CP3.AppendChild((New-XmlEl "Type" "Primary")) | Out-Null
+$CP3.AppendChild((New-XmlEl "Extend" "true")) | Out-Null
+
+$CreateParts.AppendChild($CP1) | Out-Null
+$CreateParts.AppendChild($CP2) | Out-Null
+$CreateParts.AppendChild($CP3) | Out-Null
+
+# ModifyPartitions
+# ------------------------------------------------------------
+$ModifyParts = New-XmlEl "ModifyPartitions"
+
+$MP1 = New-XmlElWcm "ModifyPartition"
+$MP1.AppendChild((New-XmlEl "Order" "1")) | Out-Null
+$MP1.AppendChild((New-XmlEl "PartitionID" "1")) | Out-Null
+$MP1.AppendChild((New-XmlEl "Format" "FAT32")) | Out-Null
+$MP1.AppendChild((New-XmlEl "Label" "System")) | Out-Null
+
+$MP2 = New-XmlElWcm "ModifyPartition"
+$MP2.AppendChild((New-XmlEl "Order" "2")) | Out-Null
+$MP2.AppendChild((New-XmlEl "PartitionID" "2")) | Out-Null
+
+$MP3 = New-XmlElWcm "ModifyPartition"
+$MP3.AppendChild((New-XmlEl "Order" "3")) | Out-Null
+$MP3.AppendChild((New-XmlEl "PartitionID" "3")) | Out-Null
+$MP3.AppendChild((New-XmlEl "Format" "NTFS")) | Out-Null
+$MP3.AppendChild((New-XmlEl "Label" "Windows")) | Out-Null
+$MP3.AppendChild((New-XmlEl "Letter" "C")) | Out-Null
+
+$ModifyParts.AppendChild($mp1) | Out-Null
+$ModifyParts.AppendChild($mp2) | Out-Null
+$ModifyParts.AppendChild($mp3) | Out-Null
+
+$Disk.AppendChild($CreateParts) | Out-Null
+$Disk.AppendChild($ModifyParts) | Out-Null
+
+$DiskConfig.AppendChild($Disk) | Out-Null
+
+# Append DiskConfiguration to the component
+# ------------------------------------------------------------
+$Component.AppendChild($diskConfig) | Out-Null
+
+
+# ImageInstall
+# ------------------------------------------------------------
+$ImageInstall = New-XmlEl "ImageInstall"
+
+$OSImage = New-XmlEl "OSImage"
+
+$InstallFrom = New-XmlEl "InstallFrom"
+
+$MetaData = New-XmlElWcm "MetaData"
+$MetaData.AppendChild((New-XmlEl "Key" "/IMAGE/INDEX")) | Out-Null
+$MetaData.AppendChild((New-XmlEl "Value" "2")) | Out-Null
+
+$InstallFrom.AppendChild($MetaData) | Out-Null
+
+$InstallTo = New-XmlEl "InstallTo"
+$InstallTo.AppendChild((New-XmlEl "DiskID" "0")) | Out-Null
+$InstallTo.AppendChild((New-XmlEl "PartitionID" "3")) | Out-Null
+
+$OSImage.AppendChild($InstallFrom) | Out-Null
+$OSImage.AppendChild($InstallTo) | Out-Null
+
+$ImageInstall.AppendChild($OSImage) | Out-Null
+
+# Append after DiskConfiguration
+# ------------------------------------------------------------
+$Component.AppendChild($ImageInstall) | Out-Null
+
+
+# Save the upadted XML
+# ------------------------------------------------------------
+$XMLData.Save("$TempPath\Unattend\AutoUnattend.xml")
+
+<# --- XML Unattend modifications --- #>
+#endregion
+
+
+
+
+# Create Unattended ISO
+# ------------------------------------------------------------
+$null = New-ISOFile -source "$TempPath\Unattend" -destinationIso "$TempPath\$VMName.iso" -force
 
 
 # Create VM
@@ -233,12 +292,19 @@ $VMPath = (Get-VM -Name $VMName).path
 $OSVHDxFile = "$VMPath\Virtual Hard Disks\$($VMName)_Disk_0.vhdx"
 
 New-Item -ItemType directory -Path "$VMPath\Virtual Hard Disks" | Out-Null
-Move-Item -Path $VHDXFile -Destination $OSVHDxFile
+#Move-Item -Path $VHDXFile -Destination $OSVHDxFile
+New-VHD -Path $OSVHDxFile -SizeBytes 50Gb -Dynamic
 Add-VMHardDiskDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 0 -Path $OSVHDxFile
 
 Set-VM -Name $VMName -CheckpointType Disabled
 
-Set-VMFirmware -VMName $VMName -FirstBootDevice $(Get-VMHardDiskDrive -VMName $VMName)
+
+Add-VMDvdDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 1 -Path "$TempPath\$VMName.iso"
+Add-VMDvdDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 2 -Path "$TempPath\$IsoName.iso"
+
+
+$WinISO = (Get-VMFirmware -VMName $VMName).BootOrder | Where {$_.Device.path -eq "$TempPath\$IsoName.iso"}
+Set-VMFirmware -VMName $VMName -FirstBootDevice $WinISO
 
 # Start Deployment Server
 # ------------------------------------------------------------
@@ -252,13 +318,13 @@ Start-VM -Name $VMName
 
 # Get VM IP if needed for RDP
 # ------------------------------------------------------------
-for ($i=0; $i -lt 10; $i++) {
+for ($i=0; $i -lt 100; $i++) {
 
     $ipv4Address = (Get-VMNetworkAdapter -VMName $VMName).IPAddresses | Where-Object { $_ -match '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' }
 
     if (-NOT ($ipv4Address)) {
         Write-Host "." -NoNewline
-        Start-Sleep -Seconds 1
+        Start-Sleep -Seconds 10
     } else {
         Break
     }
@@ -317,4 +383,3 @@ $target = "TERMSRV/$ipv4Address"
 # Auto Connect
 # ------------------------------------------------------------
 & mstsc.exe "/v:$ipv4Address"
-
