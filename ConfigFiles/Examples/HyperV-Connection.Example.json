@@ -1,0 +1,8 @@
+﻿{
+    "DisplayName":  "Hyper-V Standalone Node",
+    "HostName":  "Node-01",
+    "IPAddress":  "10.10.10.101",
+    "UserName":  "Administrator",
+    "DomainName":  "Node-01",
+    "Password":  "LongRandomP@ssword!"
+}
