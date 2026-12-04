@@ -14,13 +14,8 @@
     3. Add AutoUnattend.xml
     4. Add NODE setup script
 
-    ToDo
-    - Move Product Key to JSON
 
 #>
-#break
-
-$ProductKey = "N6W6X-H4P77-RJYTG-W77HT-RRKXT"
 
 
 # JSON directory Path
@@ -45,23 +40,26 @@ if (-NOT (Test-Path -Path "$JSONRoot\JSON")) {
 # Get HyperV and AZL node list
 # ------------------------------------------------------------
 $ExistingServers = (Get-ChildItem -Path "$JSONRoot\JSON" -Filter "*.json" | % { Get-Content $_.FullName | ConvertFrom-Json })
-$Domains = $ExistingServers.JoinOptions.UserDNSDomain | Select-Object -Unique
-
-if ($Domains.Count -gt 1) {
-    $SelectedDomain = $Domains | Select-Object -Unique | Out-GridView -Title "Select AD domain where to join the server" -OutputMode Single
-} else {
-    $SelectedDomain = $Domains
-}
+$Servers = $ExistingServers | Where {$_.Roles.Name -contains "Hyper-V"}
 
 
 # Variables
 # ------------------------------------------------------------
-$TemplatePath = "C:\Scripts\Temp\$($Nodes.name[0].Substring(0,2))-NODES"
+If ($Servers -is [array]) {
+    $TemplatePath = "C:\Scripts\Temp\$($Servers.name[0].Substring(0,2))-NODES"
+} else {
+    $TemplatePath = "C:\Scripts\Temp\$($Servers.name.Substring(0,2))-NODES"
+}
 $ShortPath = Split-Path -Path $TemplatePath -Leaf
 $ISOFiles = "$(Split-Path -Path $TemplatePath)\ISO Files"
 $MountPath = "C:\scripts\Temp\mount"
 
+
+
+# ToDO: Update with Selection option!
+# ------------------------------------------------------------
 $DriverSource = "$($ENV:SystemDrive)\Scripts\Downloads\Drivers"
+
 
 
 # Ensure all Directories exist.
@@ -111,9 +109,8 @@ Copy-Item -Path "$(Split-Path (Split-Path $SelectedImage.path))\*" -Destination 
 if (!(Test-Path -Path "$TemplatePath\Sources\`$OEM`$\`$1\Scripts")) {
     New-Item -Path "$TemplatePath\Sources\`$OEM`$\`$1\Scripts" -ItemType Directory | Out-Null
 }
-# TODO
-Copy-Item "C:\Scripts\PrepHPVNode.ps1" -Destination "$TemplatePath\Sources\`$OEM`$\`$1\Scripts" -Force
-Copy-Item "C:\Scripts\CleanHPVNode.ps1" -Destination "$TemplatePath\Sources\`$OEM`$\`$1\Scripts" -Force
+Copy-Item "C:\Scripts\HyperVAsCode\Scripts\PrepHPVNode.ps1" -Destination "$TemplatePath\Sources\`$OEM`$\`$1\Scripts" -Force
+Copy-Item "C:\Scripts\HyperVAsCode\Scripts\CleanHPVNode.ps1" -Destination "$TemplatePath\Sources\`$OEM`$\`$1\Scripts" -Force
 
 
 # Extract Server WIM
@@ -136,47 +133,22 @@ Mount-WindowsImage -ImagePath "$TemplatePath\Sources\Install.wim" -Index 1 -Path
 
 # Find OEM drivers.
 # ------------------------------------------------------------
+<#
+## PVE 
+# ------------------------------------------------------------
 $FoundDrivers = Get-ChildItem $DriverSource -Recurse -Filter "*.inf" -File -ErrorAction SilentlyContinue |
     Where-Object {
         $_.FullName -like "*2K25*" -and
         $_.FullName -like "*amd*" -and
         $_.Name -notin @("pvpanic-pci.inf", "smbus.inf")
     } | Select-Object -Unique
+#>
+$FoundDrivers = Get-ChildItem $DriverSource -Recurse -Filter "*.inf" -File -ErrorAction SilentlyContinue
 
 
 # Add Drivers to Install.WIM
 # ------------------------------------------------------------
 $FoundDrivers | foreach { Add-WindowsDriver -Path $MountPath -Driver $_.FullName } | Out-Null
-
-
-# Set PowerConfig
-# ------------------------------------------------------------
-## ??? Registry ???
-
-
-# Enable Hyper-V.
-# ------------------------------------------------------------
-Get-WindowsOptionalFeature -Path $MountPath -FeatureName *Hyper-V* | ForEach-Object {
-    Try {
-        Enable-WindowsOptionalFeature -Path $MountPath -FeatureName $_.FeatureName -All -ErrorAction Stop | Out-Null
-    } Catch {
-        Write-Verbose "Skipping feature $($_.FeatureName): $_"
-    }
-}
-
-
-
-# Enable Clustering.
-# ------------------------------------------------------------
-#if ($Nodes.Name[0] -like "AZ*") {
-    Get-WindowsOptionalFeature -Path $MountPath -FeatureName *Cluster* | ForEach-Object {
-        Try {
-            Enable-WindowsOptionalFeature -Path $MountPath -FeatureName $_.FeatureName -All -ErrorAction Stop | Out-Null
-        } Catch {
-            Write-Verbose "Skipping feature $($_.FeatureName): $_"
-        }
-    }
-#}
 
 
 # Save image
@@ -196,8 +168,6 @@ $FoundDrivers | Where {$_.name -match "vioscsi|viostor"} | foreach { Add-Windows
 Dismount-WindowsImage -Path $MountPath -Save | Out-Null
 
 
-# Import modules
-# ------------------------------------------------------------
 # Import required module.
 # ------------------------------------------------------------
 # TODO: RepoMigration
@@ -210,39 +180,20 @@ $Script = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/I
 $script.TrimStart([char]0xFEFF) | Invoke-Expression
 
 
-foreach ($Node in $Nodes[0]) {
-
-    $ServerData = $MasterConfig | Where {$_.Name -eq $Node.Name}
-
-    # Update Domain Value
-    # TODO : Find Domains...
-    # ------------------------------------------------------------
-    if ($ServerData.DomainName -ne $null) {
-        $ServerData.DomainName = $SelectedDomain
-
-        # Update Domain Join values
-        # ------------------------------------------------------------
-        $ServerData.JoinOptions.UserDNSDomain = $ExistingServers[0].JoinOptions.UserDNSDomain
-        $ServerData.JoinOptions.UserDomain    = $ExistingServers[0].JoinOptions.UserDomain
-        $ServerData.JoinOptions.Password      = $ExistingServers[0].JoinOptions.Password
-    }
-
+foreach ($ServerData in $Servers) {
 
     # Add AutoUnattend
-    # [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("& `"C:\Scripts\PrepHPVNode.ps1`""))
     # ------------------------------------------------------------
     if (Test-Path -Path $TemplatePath) {
 
-        # Todo - Add Startup script
-        New-Unattend -ComputerName $ServerData.Name -ProductKey $ProductKey `
-            -FirstLogonCommands @(
-                [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand JgAgACIAQwA6AFwAUwBjAHIAaQBwAHQAcwBcAFAAcgBlAHAASABQAFYATgBvAGQAZQAuAHAAcwAxACIA" }
-            ) | Out-File "$TemplatePath\AutoUnattend.xml" -Encoding utf8 -Force
-    }
+        $EncodedCommand = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("& `"C:\Scripts\PrepHPVNode.ps1`""))
 
-    # Save Node Config
-    # ------------------------------------------------------------
-    $ServerData | ConvertTo-Json | Out-File -FilePath "$TemplatePath\Sources\`$OEM`$\`$1\Scripts\node.json"
+        New-Unattend -ComputerName $ServerData.Name `
+            -FirstLogonCommands @(
+                [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $EncodedCommand" }
+            ) | Out-File "$TemplatePath\AutoUnattend.xml" -Encoding utf8 -Force
+
+    }
 
 
     # Read Autologin Admin Password
@@ -264,9 +215,8 @@ foreach ($Node in $Nodes[0]) {
     
     # Make ISO
     # ------------------------------------------------------------ 
-    #New-ISOFile -source "HV-NODES" -destinationIso "$($Node)-2025DC.iso" -bootFile "HV-NODES\efi\microsoft\boot\efisys.bin" -title "$($Node)-2025DC" -force
     if (Test-Path -Path $ISOFiles) {
-        New-ISOFile -source $TemplatePath -destinationIso "$ISOFiles\$($Node.Node).iso" -bootFile "$TemplatePath\efi\microsoft\boot\efisys_noprompt.bin" -title "$($Node.Node)" -force
+        New-ISOFile -source $TemplatePath -destinationIso "$ISOFiles\$($ServerData.Name).iso" -bootFile "$TemplatePath\efi\microsoft\boot\efisys_noprompt.bin" -title "$($Node.Node)" -force
     }
 
 }
