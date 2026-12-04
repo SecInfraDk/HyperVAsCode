@@ -293,7 +293,7 @@ $OSVHDxFile = "$VMPath\Virtual Hard Disks\$($VMName)_Disk_0.vhdx"
 
 New-Item -ItemType directory -Path "$VMPath\Virtual Hard Disks" | Out-Null
 #Move-Item -Path $VHDXFile -Destination $OSVHDxFile
-New-VHD -Path $OSVHDxFile -SizeBytes 100Gb -Dynamic
+New-VHD -Path $OSVHDxFile -SizeBytes 127Gb -Dynamic
 Add-VMHardDiskDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 0 -Path $OSVHDxFile
 
 Set-VM -Name $VMName -CheckpointType Disabled
