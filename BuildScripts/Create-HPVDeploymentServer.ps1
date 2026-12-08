@@ -25,9 +25,11 @@ If ((Get-WindowsOptionalFeature -Online -FeatureName "Microsoft-Hyper-V-All").St
 
 # Verify Default Switch is created
 # ------------------------------------------------------------
-$Switch = (Get-VMSwitch).name
+$Switch = (Get-VMSwitch -SwitchType External).name
 if ($Switch.count -gt 1) {
     $Switch = $Switch | Out-GridView -Title "Select Switch to use" -OutputMode Single
+} else {
+    Throw "Missing `"External`" switch on Localhost"
 }
 
 
@@ -320,7 +322,8 @@ Start-VM -Name $VMName
 # ------------------------------------------------------------
 for ($i=0; $i -lt 100; $i++) {
 
-    $ipv4Address = (Get-VMNetworkAdapter -VMName $VMName).IPAddresses | Where-Object { $_ -match '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' }
+    $ipv4Address = (Get-VMNetworkAdapter -VMName "DCDS-01" | Where {$_.SwitchName -eq $Switch}).IPAddresses | `
+                        Where-Object { $_ -match '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' }
 
     if (-NOT ($ipv4Address)) {
         Write-Host "." -NoNewline
