@@ -37,13 +37,13 @@ $MacAddresses.MacAddress | Foreach {
 
 # Start local DSC configuration for Windows Features
 # ------------------------------------------------------------
-$DscPath = "$env:ProgramData\FabricBootstrap\DSC"
+$DscPath = "$env:ProgramData\Bootstrap\DSC"
 
 New-Item -Path $DscPath -ItemType Directory -Force | Out-Null
 
 # Generate DSC configuration from the requested server roles.
 # JSON contains only the feature names; DSC owns installation state.
-Configuration FabricServerRoles {
+Configuration ServerRoles {
 
     Import-DscResource -ModuleName PSDesiredStateConfiguration
 
@@ -61,7 +61,7 @@ Configuration FabricServerRoles {
 }
 
 [DSCLocalConfigurationManager()]
-Configuration FabricDSCLCM {
+Configuration DSCLCM {
 
     Node localhost {
 
@@ -76,13 +76,13 @@ Configuration FabricDSCLCM {
     }
 }
 
-FabricDSCLCM -OutputPath $DscPath
+DSCLCM -OutputPath $DscPath | Out-Null
 Set-DscLocalConfigurationManager -Path $DscPath -Force
 
 # Compile configuration and submit it to the local DSC engine.
-FabricServerRoles -OutputPath $DscPath | Out-Null
+ServerRoles -OutputPath $DscPath | Out-Null
 
-Start-DscConfiguration -Path $DscPath -Force
+Start-DscConfiguration -Path $DscPath -Force | Out-Null
 
 
 
