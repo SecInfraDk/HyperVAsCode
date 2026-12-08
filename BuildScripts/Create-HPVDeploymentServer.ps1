@@ -26,10 +26,22 @@ If ((Get-WindowsOptionalFeature -Online -FeatureName "Microsoft-Hyper-V-All").St
 # Verify Default Switch is created
 # ------------------------------------------------------------
 $Switch = (Get-VMSwitch -SwitchType External).name
-if ($Switch.count -gt 1) {
-    $Switch = $Switch | Out-GridView -Title "Select Switch to use" -OutputMode Single
+if (-Not ($Switch)) {
+
+    $NetAdapter = Get-NetAdapter | Where {$_.status -eq "UP" -and $_.name -notlike "*vEther*"}
+    if ($NetAdapter.count -gt 1) {
+        $NetAdapter = $NetAdapter | Out-GridView -Title "Select `"Uplink`" network adapter" -OutputMode Single
+    }
+    New-VMSwitch -Name "External Switch" -AllowManagementOS $true -NetAdapterName $NetAdapter.Name | Out-Null
+
+    $Switch = (Get-VMSwitch -Name "External Switch").name
+
 } else {
-    Throw "Missing `"External`" switch on Localhost"
+
+    if ($Switch.count -gt 1) {
+        $Switch = $Switch | Out-GridView -Title "Select Switch to use" -OutputMode Single
+    }
+
 }
 
 
@@ -65,7 +77,7 @@ $script.TrimStart([char]0xFEFF) | Invoke-Expression
 
 # Name of the "Master" VM
 # ------------------------------------------------------------
-$VMName     = "DCDS-01"
+$VMName     = "DCDS-02"
 $SelectedOS = "2025"
 
 
@@ -101,6 +113,12 @@ if (!(Test-Path -Path "$TempPath\$SelectedOS.iso")) {
     # Replace the legacy URL with SecInfraDK/InfraModules.
     # Target file: Modules/New-Unattend/Public/New-Unattend.ps1
 
+    # Add Default Unattend
+    # ------------------------------------------------------------
+    if (!(Test-Path -Path "$TempPath\Unattend")) {
+        New-Item -Path "$TempPath\Unattend" -ItemType Directory | Out-Null
+    }
+
     if (-NOT (Test-Path -Path "$TempPath\Unattend\Scripts" )) {
         New-Item -Path "$TempPath\Unattend\Scripts" -Itemtype Directory | Out-Null
     }
@@ -114,12 +132,6 @@ if (!(Test-Path -Path "$TempPath\$SelectedOS.iso")) {
         [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $EncodedCommandCopy" }
         [PSCustomObject]@{ Name = "Run Scripts";  Command = "PowerShell -NoProfile -ExecutionPolicy Bypass -EncodedCommand $EncodedCommandRunOnce" }
     )
-
-    # Add Default Unattend
-    # ------------------------------------------------------------
-    if (!(Test-Path -Path "$TempPath\Unattend")) {
-        New-Item -Path "$TempPath\Unattend" -ItemType Directory | Out-Null
-    }
 
     New-Unattend -ComputerName $VMName -FirstLogonCommands $StartUpCommands | Out-File -FilePath "$TempPath\Unattend\AutoUnattend.xml" -Encoding utf8
     [XML]$XMLData = Get-Content -Path "$TempPath\Unattend\AutoUnattend.xml"
@@ -308,24 +320,40 @@ Add-VMDvdDrive -VMName $VMName -ControllerNumber 0 -ControllerLocation 2 -Path "
 $WinISO = (Get-VMFirmware -VMName $VMName).BootOrder | Where {$_.Device.path -eq "$TempPath\$IsoName.iso"}
 Set-VMFirmware -VMName $VMName -FirstBootDevice $WinISO
 
+
+# Start VMConnect
+# ------------------------------------------------------------
+$VMConnect = Start-Process -FilePath "vmconnect.exe" -ArgumentList "localhost", $VMName -PassThru
+
+
 # Start Deployment Server
 # ------------------------------------------------------------
 Start-VM -Name $VMName
 
 
-# Connect to Console.
+# Send key to VMConnect window
 # ------------------------------------------------------------
-& vmconnect.exe localhost $VMName
+$WShell = New-Object -ComObject WScript.Shell
+
+for ($i = 0; $i -lt 5; $i++) {
+    if ($WShell.AppActivate($VMConnect.Id)) {
+        $WShell.SendKeys("a")
+    }
+
+    Start-Sleep -Seconds 2
+}
+
+
 
 
 # Get VM IP if needed for RDP
 # ------------------------------------------------------------
-for ($i=0; $i -lt 100; $i++) {
+for ($i=0; $i -lt 10000; $i++) {
 
-    $ipv4Address = (Get-VMNetworkAdapter -VMName "DCDS-01" | Where {$_.SwitchName -eq $Switch}).IPAddresses | `
+    $IPv4Address = (Get-VMNetworkAdapter -VMName $VMName | Where {$_.SwitchName -eq $Switch}).IPAddresses | `
                         Where-Object { $_ -match '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' }
 
-    if (-NOT ($ipv4Address)) {
+    if (-NOT ($IPv4Address)) {
         Write-Host "." -NoNewline
         Start-Sleep -Seconds 10
     } else {
