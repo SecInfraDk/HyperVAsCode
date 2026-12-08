@@ -65,14 +65,14 @@ if ($Drive.SizeRemaining -lt 110Gb) {
 # Import required module.
 # ------------------------------------------------------------
 # TODO: RepoMigration
-# Replace the legacy URL with SecInfraDK/InfraModules.
-# Target file: Modules/New-Unattend/Public/New-Unattend.ps1
 $Script = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraModules/refs/heads/main/Modules/New-Unattend/Public/New-Unattend.ps1" -ErrorAction Stop -UseBasicParsing
 $script.TrimStart([char]0xFEFF) | Invoke-Expression
 
 $Script = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraModules/refs/heads/main/Modules/New-ISOFile/Public/New-ISOFile.ps1" -ErrorAction Stop -UseBasicParsing
 $script.TrimStart([char]0xFEFF) | Invoke-Expression
 
+#$Script = Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraModules/refs/heads/main/Modules/New-ISOFile/Public/New-Password.ps1" -ErrorAction Stop -UseBasicParsing
+#$script.TrimStart([char]0xFEFF) | Invoke-Expression
 
 
 # Name of the "Master" VM
@@ -122,8 +122,8 @@ if (!(Test-Path -Path "$TempPath\$SelectedOS.iso")) {
     if (-NOT (Test-Path -Path "$TempPath\Unattend\Scripts" )) {
         New-Item -Path "$TempPath\Unattend\Scripts" -Itemtype Directory | Out-Null
     }
-    Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraAsCode/refs/heads/main/BuildScripts/Applications/DeploymentServer/Prep-DeploymentServer.ps1" -ErrorAction Stop -UseBasicParsing `
-    -OutFile "$TempPath\Unattend\Scripts\Prep-DeploymentServer.ps1"
+    Invoke-RestMethod -Uri "https://raw.githubusercontent.com/SecInfraDk/InfraAsCode/refs/heads/main/BuildScripts/Applications/DeploymentServer/Prep-DeploymentServer.ps1" `
+        -ErrorAction Stop -UseBasicParsing -OutFile "$TempPath\Unattend\Scripts\Prep-DeploymentServer.ps1"
 
     $EncodedCommandCopy = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("mkdir -Path `"`$(`$ENV:SystemDrive)\Scripts`"; Get-Volume | Where {`$_.DriveType -eq `"CD-Rom`"} | % { if (Test-Path -Path `"`$(`$_.DriveLetter):\Scripts`") { GCI -Path `"`$(`$_.DriveLetter):\Scripts`" | % { Copy -Path `$(`$_.FullName) -Destination `"`$(`$ENV:SystemDrive)\Scripts`" -Force }}}; GCI -Path `"`$(`$ENV:SystemDrive)\Scripts`" -Recurse | % {`$_.IsReadOnly = `$false}"))
     $EncodedCommandRunOnce = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("& `"C:\Scripts\Prep-DeploymentServer.ps1`""))
